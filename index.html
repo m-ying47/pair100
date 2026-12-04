@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#E9ECF5">
+<meta name="theme-color" content="#F7F7F3">
 <title>两个人 · 一起做的 100 件事</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -180,6 +180,7 @@ function toggleCheck(id, uid, ev) {
 
 /* ---------- 视图 ---------- */
 function render() {
+  $('#app').dataset.view = DB ? VIEW : 'onboard';
   if (!DB) { renderOnboard(); return; }
   const views = { home: viewHome, list: viewList, wall: viewWall, diary: viewDiary, me: viewMe };
   $('#app').innerHTML = (views[VIEW] || viewHome)();
@@ -191,7 +192,7 @@ const ICON = {
   list: '<svg viewBox="0 0 24 24"><path d="M9 7h10M9 12h10M9 17h6"/><circle cx="5" cy="7" r="1.2" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="5" cy="17" r="1.2" fill="currentColor" stroke="none"/></svg>',
   wall: '<svg viewBox="0 0 24 24"><path d="M11 3.4l1.8 4.9 4.9 1.8-4.9 1.8L11 16.8 9.2 11.9 4.3 10.1l4.9-1.8z"/><path d="M18.4 15.2l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg>',
   diary: '<svg viewBox="0 0 24 24"><path d="M4.6 5.2h5.6a2 2 0 012 2v12.1a1.6 1.6 0 00-1.6-1.4H4.6z"/><path d="M19.4 5.2h-5.6a2 2 0 00-2 2v12.1a1.6 1.6 0 011.6-1.4h6z"/></svg>',
-  us: '<svg viewBox="0 0 24 24"><circle cx="9.2" cy="9" r="3.2"/><circle cx="16.6" cy="10.4" r="2.4"/><path d="M3.8 19c0-3 2.4-5.2 5.4-5.2s5.4 2.2 5.4 5.2"/><path d="M16.4 14.6c2.3.3 4.1 2.2 4.1 4.4"/></svg>',
+  me: '<svg viewBox="0 0 24 24"><circle cx="9.2" cy="9" r="3.2"/><circle cx="16.6" cy="10.4" r="2.4"/><path d="M3.8 19c0-3 2.4-5.2 5.4-5.2s5.4 2.2 5.4 5.2"/><path d="M16.4 14.6c2.3.3 4.1 2.2 4.1 4.4"/></svg>',
 };
 function renderTabbar() {
   const tabs = [['home', '今天'], ['list', '清单'], ['wall', '完成'], ['diary', '日记'], ['me', '我们']];
@@ -204,25 +205,32 @@ function renderTabbar() {
 
 /* ---------- 引导 ---------- */
 function renderOnboard() {
-  const d = fresh();
+  const faces = ['🐻','🐰','🐱','🐶','🐼','🦊','🐨','🐷'];
+  function person(who, title, example, initial) {
+    const id = who === 'me' ? 'my' : 'ta';
+    return `<div class="person"><label for="${id}Name">${title}</label>
+      <div class="person-field"><details class="face-menu"><summary aria-label="选择${title}的头像">${initial}</summary>
+        <div class="face-pick" id="${id}Face">${faces.map(e =>
+          `<button type="button" class="fp ${e === initial ? 'on' : ''}" data-act="pickface" data-who="${who}" data-e="${e}">${e}</button>`).join('')}</div>
+      </details><input id="${id}Name" maxlength="12" placeholder="${example}"></div></div>`;
+  }
   $('#app').innerHTML = `
-  <div class="onboard">
-    <div class="big">🐻 · 🐰</div>
-    <h1>一起做一百件事</h1>
-    <p>这不只是一个清单。<br>是你们两个人的小本子。</p>
-    <label>你叫什么</label>
-    <input id="myName" maxlength="12" placeholder="比如：小满" value="">
-    <div class="face-pick" id="myFace">${['🐻','🐰','🐱','🐶','🐼','🦊','🐨','🐷']
-      .map((e, i) => `<button class="fp ${i === 0 ? 'on' : ''}" data-act="pickface" data-e="${e}">${e}</button>`).join('')}</div>
-    <label>TA 叫什么</label>
-    <input id="taName" maxlength="12" placeholder="比如：阿延" value="">
-    <div class="face-pick" id="taFace">${['🐰','🐻','🐱','🐶','🐼','🦊','🐨','🐷']
-      .map((e, i) => `<button class="fp ${i === 0 ? 'on' : ''}" data-act="pickface" data-e="${e}" data-who="ta">${e}</button>`).join('')}</div>
-    <label>你们是哪天认识的（记不清就填今天）</label>
-    <input id="sinceDate" type="date" value="${dstr()}">
-    <button class="btn" style="margin-top:26px" data-act="start">开始吧</button>
-    <p style="margin-top:18px;font-size:11.5px;color:#AEB3C4">现在所有东西都只存在这台设备上，不联网。</p>
-  </div>`;
+  <main class="onboard">
+    <section class="cover">
+      <div class="wordmark"><i aria-hidden="true">✓✓</i>两个人</div>
+      <h1>一起做<br><strong>100</strong> 件事</h1>
+      <img class="cover-art" src="pair-walk.webp" alt="">
+      <p>各打一个勾，记下共同完成的小事。</p>
+    </section>
+    <section class="setup"><h2>先认识一下</h2>
+      ${person('me', '你的名字', '比如：小满', '🐻')}
+      ${person('ta', 'TA 的名字', '比如：阿延', '🐰')}
+      <label for="sinceDate">认识的那天</label>
+      <input id="sinceDate" type="date" value="${dstr()}">
+      <button class="btn begin" data-act="start">打开我们的清单<span aria-hidden="true">↗</span></button>
+      <p>先保存在这台设备，之后可在「我们」邀请对方。</p>
+    </section>
+  </main>`;
   window.__draft = { me: '🐻', ta: '🐰' };
 }
 
@@ -256,10 +264,10 @@ function viewHome() {
     </div>
   </div>
 
-  <div class="hero">
-    <div class="lbl">抽到这一件</div>
+  <div class="home-grid"><div class="hero">
+    <div class="lbl"><i aria-hidden="true">✳</i> 今日抽签</div><img class="pick-art" src="pair-walk.webp" alt="">
     <div class="pick">
-      <div class="emoji">${secOf(p.sec).emoji}</div>
+
       <div style="flex:1">
         <div class="t">${esc(p.title)}</div>
         <div class="d">${esc(p.desc)}</div>
@@ -276,18 +284,10 @@ function viewHome() {
     </div>
   </div>
 
-  <div class="card progress stack">
-    <div class="ring">
-      <svg width="58" height="58">
-        <circle cx="29" cy="29" r="24" fill="none" stroke="#EEF0F8" stroke-width="7"/>
-        <circle cx="29" cy="29" r="24" fill="none" stroke="#6C7CF5" stroke-width="7"
-          stroke-linecap="round" stroke-dasharray="${(pct / 100 * 150.8).toFixed(1)} 150.8"/>
-      </svg>
-      <span class="pct">${pct}%</span>
-    </div>
-    <div style="flex:1">
-      <div class="stat-line"><b>${done}</b> / ${DB.items.length} 件一起完成</div>
-      <div class="stat-line">你在等 TA 的 <b>${DB.items.filter(i => mine(i.id) && !theirs(i.id)).length}</b> 件 · TA 在等你 <b>${DB.items.filter(i => theirs(i.id) && !mine(i.id)).length}</b> 件</div>
+  <section class="home-side"><div class="card progress stack">
+    <div class="progress-tile"><div class="metric-label">一起完成</div><div class="metric-number">${done}<small> / ${DB.items.length}</small></div><progress class="meter" aria-label="清单完成进度" value="${pct}" max="100"></progress></div>
+    <div class="pending-tile"><div class="metric-label">等待双签</div><div class="metric-number">${DB.items.filter(i => !!mine(i.id) !== !!theirs(i.id)).length}<small> 件</small></div>
+      <div class="stat-line">等 TA <b>${DB.items.filter(i => mine(i.id) && !theirs(i.id)).length}</b> 件 · 等我 <b>${DB.items.filter(i => theirs(i.id) && !mine(i.id)).length}</b> 件</div>
     </div>
   </div>
 
@@ -309,11 +309,8 @@ function viewHome() {
       <span style="margin-left:auto">🔒 只有你能看见</span></div>
     <div class="tx">${esc(entries[0].text.slice(0, 60))}${entries[0].text.length > 60 ? '…' : ''}</div>
   </div>` : `
-  <div class="empty" data-act="compose">
-    <span class="e">📔</span>
-    <p>还没有写过日记。<br>点一下，写下今天。</p>
-  </div>`}
-  `;
+  <button class="journal-link" data-act="compose"><span class="journal-icon">${ICON.diary}</span>写下今天的第一篇日记<span aria-hidden="true">↗</span></button>`}
+  </section></div>`;
 }
 
 function checkAt(id) {
@@ -463,11 +460,11 @@ function viewMe() {
   const waitingTa = DB.items.filter(i => theirs(i.id) && !mine(i.id)).length;
   return `<div class="top"><div style="flex:1"><div class="hello">一边一个</div>
       <h1>我们</h1></div></div>
-  <div class="faces">
+  <div class="profile-card"><div class="faces">
     <div class="face">${me.emoji}</div><span class="sep">·</span><div class="face">${ta.emoji}</div>
   </div>
   <div class="names" data-act="rename">${esc(me.name)} &amp; ${esc(ta.name)} ✎</div>
-  <div class="days" data-act="editSince">认识的第 ${Math.max(1, daysBetween(DB.since, dstr()) + 1)} 天 · 从 ${esc(DB.since)} 起 ✎</div>
+  <div class="days" data-act="editSince">认识的第 ${Math.max(1, daysBetween(DB.since, dstr()) + 1)} 天 · 从 ${esc(DB.since)} 起 ✎</div></div>
 
   <div class="stats">
     <div class="stat"><b>${done}</b><span>一起做完</span></div>
@@ -695,6 +692,10 @@ document.addEventListener('click', ev => {
   if (act === 'pickface') {
     const who = el.dataset.who === 'ta' ? 'ta' : 'me';
     window.__draft[who] = el.dataset.e;
+    const menu = el.closest('details');
+    menu.querySelector('summary').textContent = el.dataset.e;
+    menu.open = false;
+    menu.querySelector('summary').focus();
     el.parentNode.querySelectorAll('.fp').forEach(b => b.classList.toggle('on', b === el));
     return;
   }

@@ -1,14 +1,14 @@
 /* 离线缓存：海邊没信号也能打开 */
-const CACHE = 'pair100-v2';
+const CACHE = 'pair100-v3';
 const ASSETS = [
   './', './index.html', './app.css', './data.js', './cloud.js',
-  './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
+  './pair-walk.webp', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
 ];
 
 self.addEventListener('install', e => {
   e.waitUntil(
     caches.open(CACHE)
-      .then(c => c.addAll(ASSETS).catch(() => {}))
+      .then(c => c.addAll(ASSETS.map(path => new Request(path, {cache: 'reload'}))))
       .then(() => self.skipWaiting())
   );
 });
@@ -16,7 +16,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith('pair100-') && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
