@@ -1,0 +1,16 @@
+{
+  "name": "两个人 · 一起做的 100 件事",
+  "short_name": "两个人",
+  "description": "两个人一起做的 100 件事：清单、双签、只有自己看得见的日记。",
+  "lang": "zh-CN",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#E9ECF5",
+  "theme_color": "#E9ECF5",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

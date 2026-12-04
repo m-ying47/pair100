@@ -1,0 +1,1018 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#E9ECF5">
+<title>两个人 · 一起做的 100 件事</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="两个人">
+<meta name="description" content="两个人一起做的 100 件事：清单、双签、只有自己看得见的日记。">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app"></div>
+<div id="sheet"></div>
+<div class="mask" id="mask"></div>
+<div class="tip" id="tip"></div>
+<script src="data.js"></script>
+<script src="cloud.js"></script>
+<script>
+/* =========================================================
+   两个人 · 一起做的 100 件事
+   单机版（P1 第一步）：数据存在本机 localStorage
+   ========================================================= */
+const KEY = 'pair100.v1';
+const ME = 'u1', TA = 'u2';   // 两个固定的身份 id
+const OWNER = ME;             // 这台设备的主人：日记永远属于他/她
+
+let DB = null;
+let VIEW = 'home';
+let FILTER = 'all';
+let QUERY = '';
+let COMPOSE = null;       // 正在写的日记
+let SHEET_ITEM = null;    // 正在看的条目
+let CUR = ME;             // 当前以谁的身份在操作（本地调试双签用）
+const otherOf = () => (CUR === ME ? TA : ME);
+
+/* ---------- 小工具 ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const dstr = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const nowISO = () => new Date().toISOString();
+function parseDay(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+function daysBetween(a, b) { return Math.round((parseDay(b) - parseDay(a)) / 864e5); }
+function dayLabel(s) {
+  if (!s) return '';
+  const t = dstr();
+  const diff = daysBetween(s, t);
+  if (diff === 0) return '今天';
+  if (diff === 1) return '昨天';
+  if (diff === 2) return '前天';
+  const d = parseDay(s);
+  if (isNaN(d)) return '';
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+function timeLabel(iso) {
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function tip(msg) {
+  const el = $('#tip'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(tip._t); tip._t = setTimeout(() => el.classList.remove('on'), 1600);
+}
+function sparkle(x, y) {
+  const chars = ['✦', '✧', '·', '✧', '✦'];
+  for (let i = 0; i < 7; i++) {
+    const s = document.createElement('span');
+    s.className = 'spark'; s.textContent = chars[i % chars.length];
+    s.style.left = x + 'px'; s.style.top = y + 'px';
+    s.style.color = ['#6C7CF5', '#F5A25D', '#57C7A3'][i % 3];
+    s.style.setProperty('--dx', (Math.random() * 120 - 60) + 'px');
+    s.style.setProperty('--dy', (-30 - Math.random() * 70) + 'px');
+    document.body.appendChild(s);
+    setTimeout(() => s.remove(), 950);
+  }
+}
+
+/* ---------- 存储 ---------- */
+const NOW = () => new Date().toISOString();
+
+function fresh() {
+  const t = NOW();
+  return {
+    v: 1,
+    users: {
+      [ME]: { name: '我', emoji: '🐻', color: '#6C7CF5' },
+      [TA]: { name: 'TA', emoji: '🐰', color: '#F5A25D' },
+    },
+    since: dstr(),
+    sections: window.SEED.sections.map(s => ({ ...s })).concat([
+      { idx: 8, name: '我们自己加的', tag: '随手加', emoji: '💡', range: [] },
+    ]),
+    items: window.SEED.items.map(i => ({ ...i, upd: t })),
+    checks: {},     // checks[itemId][uid] = {at, upd}
+    notes: {},      // notes[itemId][uid] = {t, upd}
+    entries: [],    // 只存自己的（authorId 永远等于 OWNER）
+    dead: { items: {}, checks: {}, entries: {} },  // 删除墓碑，同步用
+  };
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || !d.items) return null;
+    if (!d.sections) d.sections = fresh().sections;
+    if (!d.notes) d.notes = {};
+    if (!d.checks) d.checks = {};
+    if (!d.entries) d.entries = [];
+    if (!d.dead) d.dead = { items: {}, checks: {}, entries: {} };
+
+    // 旧数据补时间戳 / 迁移笔记格式
+    const t = NOW();
+    d.items.forEach(i => { if (!i.upd) i.upd = t; });
+    d.entries.forEach(e => { if (!e.upd) e.upd = e.at || t; });
+    Object.keys(d.checks).forEach(id => {
+      Object.keys(d.checks[id]).forEach(u => {
+        const c = d.checks[id][u];
+        if (c && typeof c === 'object' && !c.upd) c.upd = c.at || t;
+      });
+    });
+    Object.keys(d.notes).forEach(id => {
+      Object.keys(d.notes[id]).forEach(u => {
+        const n = d.notes[id][u];
+        if (typeof n === 'string') d.notes[id][u] = { t: n, upd: t };
+        else if (n && !n.upd) n.upd = t;
+      });
+    });
+    return d;
+  } catch (e) { return null; }
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(DB)); }
+  catch (e) { tip('存不下了，删几张日记照片吧'); }
+  scheduleSync();
+}
+
+/* ---------- 业务 ---------- */
+const mine = id => (DB.checks[id] || {})[CUR];
+const theirs = id => (DB.checks[id] || {})[otherOf()];
+const isDone = id => {
+  const c = DB.checks[id] || {};
+  return !!(c[ME] && c[TA]);
+};
+const secOf = idx => (DB.sections || []).find(s => s.idx === idx) || { name: '', emoji: '✨' };
+const doneCount = () => DB.items.filter(i => isDone(i.id)).length;
+const myEntries = () => DB.entries.filter(e => e.authorId === OWNER);
+
+function toggleCheck(id, uid, ev) {
+  if (uid !== CUR) { tip('这个勾得 TA 自己来点'); return; }
+  const cur = (DB.checks[id] || {})[uid];
+  if (cur) {
+    delete DB.checks[id][uid];
+    DB.dead.checks[id + ':' + uid] = NOW();
+    if (!Object.keys(DB.checks[id]).length) delete DB.checks[id];
+  } else {
+    DB.checks[id] = DB.checks[id] || {};
+    DB.checks[id][uid] = { at: NOW(), upd: NOW() };
+    delete DB.dead.checks[id + ':' + uid];
+    if (ev) {
+      const box = ev.target.closest('.chk');
+      if (box) { box.classList.add('pop'); }
+    }
+  }
+  save();
+  const both = isDone(id);
+  render();
+  if (SHEET_ITEM === id) openItem(id);   // 详情页开着的话，同步刷新
+  if (both) { if (ev) sparkle(ev.clientX, ev.clientY); tip('一起完成啦 ✦'); }
+  else if (cur) tip('点亮了，等 ' + DB.users[otherOf()].name);
+  else tip('取消了这一勾');
+}
+
+/* ---------- 视图 ---------- */
+function render() {
+  if (!DB) { renderOnboard(); return; }
+  const views = { home: viewHome, list: viewList, wall: viewWall, diary: viewDiary, me: viewMe };
+  $('#app').innerHTML = (views[VIEW] || viewHome)();
+  renderTabbar();
+}
+
+const ICON = {
+  home: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5l1.5 1.5M17 17l1.5 1.5M18.5 5.5L17 7M7 17l-1.5 1.5"/></svg>',
+  list: '<svg viewBox="0 0 24 24"><path d="M9 7h10M9 12h10M9 17h6"/><circle cx="5" cy="7" r="1.2" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="5" cy="17" r="1.2" fill="currentColor" stroke="none"/></svg>',
+  wall: '<svg viewBox="0 0 24 24"><path d="M11 3.4l1.8 4.9 4.9 1.8-4.9 1.8L11 16.8 9.2 11.9 4.3 10.1l4.9-1.8z"/><path d="M18.4 15.2l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg>',
+  diary: '<svg viewBox="0 0 24 24"><path d="M4.6 5.2h5.6a2 2 0 012 2v12.1a1.6 1.6 0 00-1.6-1.4H4.6z"/><path d="M19.4 5.2h-5.6a2 2 0 00-2 2v12.1a1.6 1.6 0 011.6-1.4h6z"/></svg>',
+  us: '<svg viewBox="0 0 24 24"><circle cx="9.2" cy="9" r="3.2"/><circle cx="16.6" cy="10.4" r="2.4"/><path d="M3.8 19c0-3 2.4-5.2 5.4-5.2s5.4 2.2 5.4 5.2"/><path d="M16.4 14.6c2.3.3 4.1 2.2 4.1 4.4"/></svg>',
+};
+function renderTabbar() {
+  const tabs = [['home', '今天'], ['list', '清单'], ['wall', '完成'], ['diary', '日记'], ['me', '我们']];
+  const bar = `<nav class="tabbar">${tabs.map(([k, n]) =>
+    `<button class="tab ${VIEW === k ? 'on' : ''}" data-act="tab" data-v="${k}">
+       ${ICON[k]}<span>${n}</span></button>`).join('')}</nav>`;
+  const old = $('.tabbar'); if (old) old.remove();
+  document.body.insertAdjacentHTML('beforeend', bar);
+}
+
+/* ---------- 引导 ---------- */
+function renderOnboard() {
+  const d = fresh();
+  $('#app').innerHTML = `
+  <div class="onboard">
+    <div class="big">🐻 · 🐰</div>
+    <h1>一起做一百件事</h1>
+    <p>这不只是一个清单。<br>是你们两个人的小本子。</p>
+    <label>你叫什么</label>
+    <input id="myName" maxlength="12" placeholder="比如：小满" value="">
+    <div class="face-pick" id="myFace">${['🐻','🐰','🐱','🐶','🐼','🦊','🐨','🐷']
+      .map((e, i) => `<button class="fp ${i === 0 ? 'on' : ''}" data-act="pickface" data-e="${e}">${e}</button>`).join('')}</div>
+    <label>TA 叫什么</label>
+    <input id="taName" maxlength="12" placeholder="比如：阿延" value="">
+    <div class="face-pick" id="taFace">${['🐰','🐻','🐱','🐶','🐼','🦊','🐨','🐷']
+      .map((e, i) => `<button class="fp ${i === 0 ? 'on' : ''}" data-act="pickface" data-e="${e}" data-who="ta">${e}</button>`).join('')}</div>
+    <label>你们是哪天认识的（记不清就填今天）</label>
+    <input id="sinceDate" type="date" value="${dstr()}">
+    <button class="btn" style="margin-top:26px" data-act="start">开始吧</button>
+    <p style="margin-top:18px;font-size:11.5px;color:#AEB3C4">现在所有东西都只存在这台设备上，不联网。</p>
+  </div>`;
+  window.__draft = { me: '🐻', ta: '🐰' };
+}
+
+/* ---------- 今天 ---------- */
+function viewHome() {
+  const me = DB.users[ME], ta = DB.users[TA];
+  const h = new Date().getHours();
+  const greet = h < 5 ? '还没睡呀' : h < 11 ? '早安' : h < 14 ? '中午好' : h < 18 ? '下午好' : h < 23 ? '晚上好' : '夜深了';
+  const done = doneCount();
+  const pct = Math.round(done / Math.max(1, DB.items.length) * 100);
+  const pool = DB.items.filter(i => !isDone(i.id));
+  if (!PICK || !DB.items.find(i => i.id === PICK.id)) rollPick(pool, true);
+  const p = DB.items.find(i => i.id === PICK.id);
+  const lastDone = DB.items.filter(i => isDone(i.id))
+    .sort((a, b) => (checkAt(b.id) > checkAt(a.id) ? 1 : -1))[0];
+  const entries = myEntries();
+  const day = new Date();
+
+  if (!p) return `<div class="top"><h1>清单空啦</h1></div>
+    <div class="card empty"><span class="e">🌱</span><p>去「清单」加一件想一起做的事吧。</p></div>`;
+
+  return `
+  <div class="top">
+    <div style="flex:1">
+      <div class="hello">${greet}，${esc(me.name)}</div>
+      <h1>今天想做点什么</h1>
+      <div class="date">${dstr()} · ${WEEK[day.getDay()]} · 认识的第 ${Math.max(1, daysBetween(DB.since, dstr()) + 1)} 天</div>
+    </div>
+    <div class="avatars">
+      <div class="a">${DB.users[ME].emoji}</div><div class="a">${DB.users[TA].emoji}</div>
+    </div>
+  </div>
+
+  <div class="hero">
+    <div class="lbl">抽到这一件</div>
+    <div class="pick">
+      <div class="emoji">${secOf(p.sec).emoji}</div>
+      <div style="flex:1">
+        <div class="t">${esc(p.title)}</div>
+        <div class="d">${esc(p.desc)}</div>
+        <div class="tags">
+          <span class="tag">${esc(p.dur)}</span>
+          ${p.cost === '小' ? '<span class="tag">一顿饭钱</span>' : ''}
+          ${p.cost === '中' ? '<span class="tag">要花点钱</span>' : ''}
+        </div>
+      </div>
+    </div>
+    <div class="acts">
+      <button class="btn onhero" data-act="open" data-id="${p.id}">就这件</button>
+      <button class="btn onhero-ghost" data-act="roll">换一件 ↻</button>
+    </div>
+  </div>
+
+  <div class="card progress stack">
+    <div class="ring">
+      <svg width="58" height="58">
+        <circle cx="29" cy="29" r="24" fill="none" stroke="#EEF0F8" stroke-width="7"/>
+        <circle cx="29" cy="29" r="24" fill="none" stroke="#6C7CF5" stroke-width="7"
+          stroke-linecap="round" stroke-dasharray="${(pct / 100 * 150.8).toFixed(1)} 150.8"/>
+      </svg>
+      <span class="pct">${pct}%</span>
+    </div>
+    <div style="flex:1">
+      <div class="stat-line"><b>${done}</b> / ${DB.items.length} 件一起完成</div>
+      <div class="stat-line">你在等 TA 的 <b>${DB.items.filter(i => mine(i.id) && !theirs(i.id)).length}</b> 件 · TA 在等你 <b>${DB.items.filter(i => theirs(i.id) && !mine(i.id)).length}</b> 件</div>
+    </div>
+  </div>
+
+  ${lastDone ? `
+  <div class="row-sec"><h3>最近的一次</h3><span class="more" data-act="tab" data-v="wall">全部 ›</span></div>
+  <div class="listcard">
+    <div class="item" data-act="open" data-id="${lastDone.id}">
+      <div class="no">${lastDone.n}</div>
+      <div class="mid"><div class="t">${esc(lastDone.title)}</div>
+        <div class="mt"><span class="tag">${dayLabel((checkAt(lastDone.id) || '').slice(0, 10))}</span></div></div>
+      ${duoHTML(lastDone.id)}
+    </div>
+  </div>` : ''}
+
+  <div class="row-sec"><h3>你的日记</h3><span class="more" data-act="tab" data-v="diary">去写 ›</span></div>
+  ${entries.length ? `
+  <div class="entry" data-act="tab" data-v="diary">
+    <div class="eh"><span>${dayLabel(entries[0].date)}</span><span class="mood">${entries[0].mood || ''}</span>
+      <span style="margin-left:auto">🔒 只有你能看见</span></div>
+    <div class="tx">${esc(entries[0].text.slice(0, 60))}${entries[0].text.length > 60 ? '…' : ''}</div>
+  </div>` : `
+  <div class="empty" data-act="compose">
+    <span class="e">📔</span>
+    <p>还没有写过日记。<br>点一下，写下今天。</p>
+  </div>`}
+  `;
+}
+
+function checkAt(id) {
+  const c = DB.checks[id] || {};
+  const a = c[ME] ? c[ME].at : '';
+  const b = c[TA] ? c[TA].at : '';
+  return a > b ? a : b;
+}
+
+let PICK = null;
+function rollPick(pool, silent) {
+  const list = pool && pool.length ? pool : DB.items;
+  const cur = PICK ? PICK.id : null;
+  let n = list[Math.floor(Math.random() * list.length)];
+  if (list.length > 1) { let g = 0; while (n.id === cur && g++ < 8) n = list[Math.floor(Math.random() * list.length)]; }
+  PICK = { id: n.id, date: dstr() };
+  if (!silent) tip('换了一件');
+}
+
+function duoHTML(id) {
+  const c = DB.checks[id] || {};
+  const a = c[ME], b = c[TA];
+  return `<div class="duo ${a && b ? 'both' : ''}">
+    <button class="chk ${a ? 'on' : ''}" style="--c:${DB.users[ME].color}"
+      data-act="check" data-id="${id}" data-uid="${ME}" aria-label="${esc(DB.users[ME].name)}">${tickSVG()}</button>
+    <button class="chk ${b ? 'on' : ''}" style="--c:${DB.users[TA].color}"
+      data-act="check" data-id="${id}" data-uid="${TA}" aria-label="${esc(DB.users[TA].name)}">${tickSVG()}</button>
+  </div>`;
+}
+const tickSVG = () => `<svg viewBox="0 0 24 24" fill="none"><path d="M5 13l4.5 4.5L19 7"
+  stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+/* ---------- 清单 ---------- */
+function viewList() {
+  const q = QUERY.trim();
+  let items = DB.items.filter(i => (FILTER === 'all' || i.dur === FILTER));
+  if (q) items = items.filter(i => (i.title + i.desc).includes(q));
+  const groups = {};
+  items.forEach(i => (groups[i.sec] = groups[i.sec] || []).push(i));
+
+  const body = DB.items.length && Object.keys(groups).length ? Object.keys(groups).sort((a, b) => a - b).map(k => {
+    const s = secOf(+k);
+    return `<div class="ghead"><div class="ico">${s.emoji}</div><h3>${esc(s.name)}</h3>
+      <span class="n">${groups[k].length} 件</span></div>
+      <div class="listcard">${groups[k].map(rowHTML).join('')}</div>`;
+  }).join('') : `<div class="empty" style="margin-top:20px"><span class="e">🔍</span><p>没找到这一件<br>换个词试试</p></div>`;
+
+  return `
+  <div class="top"><div style="flex:1"><div class="hello">${DB.items.length} 件 · 你们可以随时加</div>
+    <h1>清单</h1></div></div>
+  <div class="searchbar"><span class="ic"><svg width="17" height="17" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg></span>
+    <input id="q" placeholder="找一件事…" value="${esc(QUERY)}">
+    ${QUERY ? '<button data-act="clearq" style="color:#AEB3C4">✕</button>' : ''}</div>
+  <div class="chips">
+    ${[['all', '全部'], ['小时', '一小时'], ['半天', '半天'], ['一天', '一天'], ['几天', '几天'], ['长期', '慢慢来']]
+      .map(([k, n]) => `<button class="chip ${FILTER === k ? 'on' : ''}" data-act="filter" data-f="${k}">${n}</button>`).join('')}
+  </div>
+  ${body}
+  <button class="btn" style="position:fixed;right:max(20px, calc(50% - 244px));bottom:calc(100px + env(safe-area-inset-bottom));
+    width:54px;height:54px;border-radius:50%;font-size:24px;padding:0;z-index:35;
+    box-shadow:0 16px 26px -14px rgba(21,22,28,.85)"
+    data-act="newitem">+</button>`;
+}
+
+function rowHTML(i) {
+  const done = isDone(i.id);
+  const showDesc = QUERY.trim() && i.desc;
+  return `<div class="item ${done ? 'done' : ''}" data-act="open" data-id="${i.id}">
+    <div class="no">${i.n}</div>
+    <div class="mid">
+      <div class="t">${esc(i.title)}</div>
+      ${showDesc ? `<div class="ds">${esc(i.desc)}</div>` : ''}
+      <div class="mt">
+        <span class="tag">${esc(i.dur)}</span>
+        ${done ? '<span class="stamp">一起完成</span>' : ''}
+      </div>
+    </div>
+    ${duoHTML(i.id)}
+  </div>`;
+}
+
+/* ---------- 完成墙 ---------- */
+function viewWall() {
+  const done = DB.items.filter(i => isDone(i.id))
+    .sort((a, b) => (checkAt(b.id) > checkAt(a.id) ? 1 : -1));
+  if (!done.length) {
+    return `<div class="top"><div style="flex:1"><h1>完成墙</h1>
+      <div class="date">这里会慢慢长出东西</div></div></div>
+    <div class="empty"><span class="e">🌱</span>
+      <p>还是一件都没完成。<br>不急，从今天的「抽一件」开始。</p></div>`;
+  }
+  return `<div class="top"><div style="flex:1"><div class="hello">你们一起走完了这么多</div>
+    <h1>完成墙</h1><div class="date">${done.length} 件 · 每一件都有两个勾</div></div></div>
+    <div class="wall">${done.map(i => `
+      <div class="wcard" data-act="open" data-id="${i.id}">
+        <div class="e">${secOf(i.sec).emoji}</div>
+        <div class="t">${esc(i.title)}</div>
+        <div class="d">${dayLabel((checkAt(i.id) || '').slice(0, 10))}</div>
+        ${duoHTML(i.id)}
+      </div>`).join('')}</div>`;
+}
+
+/* ---------- 日记 ---------- */
+function viewDiary() {
+  const list = myEntries()
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.at < b.at ? 1 : -1)));
+  const byDate = {};
+  list.forEach(e => (byDate[e.date] = byDate[e.date] || []).push(e));
+
+  const body = Object.keys(byDate).sort().reverse().map(d => `
+    <div class="row-sec" style="margin-top:22px"><h3>${dayLabel(d)}</h3>
+      <span class="more">${d.slice(5).replace('-', '/')}</span></div>
+    ${byDate[d].map(entryHTML).join('')}`).join('');
+
+  return `<div class="top"><div style="flex:1"><div class="hello">写给自己的</div><h1>日记</h1>
+    <div class="date">${list.length} 篇</div></div></div>
+    <div class="lock">🔒 你的日记只有你能看见，${esc(DB.users[TA].name)} 看不到，也不存在别人那儿</div>
+    ${list.length ? body : `<div class="empty" style="margin-top:16px"><span class="e">📔</span>
+      <p>第一页还空着。<br>写点什么都可以，一句话也行。</p></div>`}
+    <button class="btn" style="position:fixed;right:max(20px, calc(50% - 244px));bottom:calc(100px + env(safe-area-inset-bottom));
+      width:54px;height:54px;border-radius:50%;font-size:21px;padding:0;z-index:35;
+      box-shadow:0 16px 26px -14px rgba(21,22,28,.85)"
+      data-act="compose">✎</button>`;
+}
+
+function entryHTML(e) {
+  const item = e.itemId ? DB.items.find(i => i.id === e.itemId) : null;
+  return `<div class="entry">
+    <div class="eh">
+      ${e.mood ? `<span class="mood">${e.mood}</span>` : ''}
+      <span>${pad(new Date(e.at).getHours())}:${pad(new Date(e.at).getMinutes())}</span>
+      ${item ? `<span class="link">· ${esc(item.title)}</span>` : ''}
+      <button data-act="delEntry" data-id="${e.id}" style="margin-left:auto;color:#B4B9C8;font-size:12px">删除</button>
+    </div>
+    <div class="tx">${esc(e.text)}</div>
+    ${e.photos && e.photos.length ? `<div class="ph">${e.photos.map(p => `<img src="${p}" alt="">`).join('')}</div>` : ''}
+  </div>`;
+}
+
+/* ---------- 我们 ---------- */
+function viewMe() {
+  const me = DB.users[ME], ta = DB.users[TA];
+  const done = doneCount();
+  const myE = myEntries().length;
+  const waitingMe = DB.items.filter(i => mine(i.id) && !theirs(i.id)).length;
+  const waitingTa = DB.items.filter(i => theirs(i.id) && !mine(i.id)).length;
+  return `<div class="top"><div style="flex:1"><div class="hello">一边一个</div>
+      <h1>我们</h1></div></div>
+  <div class="faces">
+    <div class="face">${me.emoji}</div><span class="sep">·</span><div class="face">${ta.emoji}</div>
+  </div>
+  <div class="names" data-act="rename">${esc(me.name)} &amp; ${esc(ta.name)} ✎</div>
+  <div class="days" data-act="editSince">认识的第 ${Math.max(1, daysBetween(DB.since, dstr()) + 1)} 天 · 从 ${esc(DB.since)} 起 ✎</div>
+
+  <div class="stats">
+    <div class="stat"><b>${done}</b><span>一起做完</span></div>
+    <div class="stat"><b>${DB.items.length - done}</b><span>还在等</span></div>
+    <div class="stat"><b>${waitingMe + waitingTa}</b><span>一个人点了，等另一个</span></div>
+    <div class="stat"><b>${myE}</b><span>你的日记（私密）</span></div>
+  </div>
+
+  ${cloudCard()}
+
+  <div class="slist">
+    <div class="sline" data-act="switchUser"><span class="ic">${CUR === ME ? ta.emoji : me.emoji}</span>
+      <span>换成 ${esc(CUR === ME ? ta.name : me.name)}（本地测试）</span><span class="ar">›</span></div>
+    <div class="sline" data-act="export"><span class="ic">⬇️</span><span>导出全部数据</span><span class="ar">›</span></div>
+    <div class="sline" data-act="import"><span class="ic">⬆️</span><span>导入备份</span><span class="ar">›</span></div>
+    <div class="sline" data-act="reset"><span class="ic">🧹</span><span>清空所有数据</span><span class="ar">›</span></div>
+  </div>
+  <p style="text-align:center;font-size:11px;color:#AEB3C4;margin-top:20px;line-height:1.9">
+    单机版 · 数据只在这台设备上<br>接入云端后，两台手机就能同步了</p>`;
+}
+
+/* ---------- 弹层 ---------- */
+let SHEET_TIMER = null;
+function openSheet(html) {
+  clearTimeout(SHEET_TIMER);
+  let shell = $('#sheet .sheet'), fresh = false;
+  if (!shell) {
+    $('#sheet').innerHTML =
+      '<div class="sheet"><button class="sheet-x" data-act="closeSheet" aria-label="关闭">✕</button>' +
+      '<div class="grab"></div><div class="scroll"></div></div>';
+    shell = $('#sheet .sheet');
+    fresh = true;
+  }
+  shell.querySelector('.scroll').innerHTML = html;
+  shell.querySelector('.scroll').scrollTop = 0;
+  $('#mask').classList.add('on');
+  document.body.style.overflow = 'hidden';
+  if (fresh) requestAnimationFrame(() => shell.classList.add('on'));
+  else shell.classList.add('on');
+}
+function closeSheet() {
+  const s = $('#sheet .sheet');
+  clearTimeout(SHEET_TIMER);
+  SHEET_ITEM = null;
+  document.body.style.overflow = '';
+  $('#mask').classList.remove('on');
+  if (!s) return;
+  s.classList.remove('on');
+  SHEET_TIMER = setTimeout(() => {
+    if (!$('#sheet .sheet.on')) $('#sheet').innerHTML = '';
+  }, 320);
+}
+
+function openItem(id) {
+  const i = DB.items.find(x => x.id === id); if (!i) return;
+  SHEET_ITEM = id;
+  const ck = DB.checks[id] || {};
+  const a = ck[ME], b = ck[TA];
+  const note = ((DB.notes[id] || {})[OWNER] || {}).t || '';
+  const s = secOf(i.sec);
+  openSheet(`
+    <div class="d-emoji">${s.emoji}</div>
+    <div class="d-title">${esc(i.title)}</div>
+    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px">
+      <span class="tag">${esc(i.dur)}</span>
+      ${i.cost === '小' ? '<span class="tag">一顿饭钱</span>' : ''}
+      ${i.cost === '中' ? '<span class="tag">要花点钱</span>' : ''}
+      <span class="tag">${esc(s.name)}</span>
+      ${isDone(id) ? '<span class="stamp">一起完成</span>' : ''}
+    </div>
+    <p class="d-desc">${esc(i.desc) || '这一件，还没有写说明。'}</p>
+
+    <div class="field-lbl">两个勾，都亮了才算一起完成</div>
+    <div class="who ${CUR === ME ? 'me' : ''}">
+      <button class="chk ${a ? 'on' : ''}" style="--c:${DB.users[ME].color}" data-act="check" data-id="${id}" data-uid="${ME}">${tickSVG()}</button>
+      <div class="txt"><b>${esc(DB.users[ME].name)}</b>
+        <span class="ts">${a ? timeLabel(a.at) : '还没点'}</span></div>
+    </div>
+    <div class="who ${CUR === TA ? 'me' : ''}">
+      <button class="chk ${b ? 'on' : ''}" style="--c:${DB.users[TA].color}" data-act="check" data-id="${id}" data-uid="${TA}">${tickSVG()}</button>
+      <div class="txt"><b>${esc(DB.users[TA].name)}</b>
+        <span class="ts">${b ? timeLabel(b.at) : '还没点'}</span></div>
+    </div>
+
+    <div class="field-lbl">写给自己的一句话 · 只有你能看见</div>
+    <textarea class="note" id="itemNote" placeholder="比如：骑到第三个坡，差点放弃。">${esc(note)}</textarea>
+
+    <div class="d-acts">
+      <button class="btn" data-act="compose" data-item="${id}">记一笔日记</button>
+      <button class="btn ghost" data-act="editItem" data-id="${id}">编辑</button>
+    </div>
+    <button class="del" data-act="delItem" data-id="${id}">从清单里删掉这一件</button>
+  `);
+}
+
+function openCompose(itemId) {
+  COMPOSE = { text: '', mood: '', photos: [], itemId: itemId || '', date: dstr() };
+  renderCompose();
+}
+function renderCompose() {
+  const c = COMPOSE;
+  const opts = DB.items.map(i => `<option value="${i.id}" ${c.itemId === i.id ? 'selected' : ''}>${esc(i.n + '. ' + i.title)}</option>`).join('');
+  openSheet(`
+   <div class="compose">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+      <div class="d-title" style="font-size:19px;margin:0">写日记</div>
+      <span style="margin-left:auto;font-size:11.5px;color:#AEB3C4">🔒 只有你能看见</span>
+    </div>
+    <textarea id="cText" placeholder="今天……">${esc(c.text)}</textarea>
+    <div class="moods">${['😊','🥲','😂','😴','🥰','😮','🌧','🌞'].map(m =>
+      `<button class="mood-b ${c.mood === m ? 'on' : ''}" data-act="mood" data-m="${m}">${m}</button>`).join('')}</div>
+    <div class="tools">
+      <button class="tool" data-act="photo">📷 照片</button>
+      <select id="cItem" data-act="linkitem">
+        <option value="">不关联事情</option>${opts}
+      </select>
+    </div>
+    <div class="thumbs">${c.photos.map((p, idx) =>
+      `<div class="thumb"><img src="${p}"><button data-act="rmphoto" data-idx="${idx}">✕</button></div>`).join('')}</div>
+    <div class="cbar">
+      <button class="btn ghost" data-act="closeSheet">取消</button>
+      <button class="btn" data-act="saveEntry">存下来</button>
+    </div>
+   </div>`);
+}
+
+/* ---------- 事件 ---------- */
+document.addEventListener('click', ev => {
+  const el = ev.target.closest('[data-act]');
+  if (!el) return;
+  const act = el.dataset.act;
+
+  if (act === 'tab') {
+    VIEW = el.dataset.v;
+    if (VIEW === 'home' && (!PICK || PICK.date !== dstr())) rollPick(DB.items.filter(i => !isDone(i.id)), true);
+    window.scrollTo({ top: 0 }); render(); return;
+  }
+  if (act === 'check') { ev.stopPropagation(); toggleCheck(el.dataset.id, el.dataset.uid, ev); return; }
+  if (act === 'open') { openItem(el.dataset.id); return; }
+  if (act === 'closeSheet') { closeSheet(); return; }
+  if (act === 'filter') { FILTER = el.dataset.f; render(); return; }
+  if (act === 'clearq') { QUERY = ''; render(); return; }
+  if (act === 'roll') { rollPick(DB.items.filter(i => !isDone(i.id))); render(); return; }
+  if (act === 'compose') { openCompose(el.dataset.item); return; }
+  if (act === 'mood') {
+    COMPOSE.text = ($('#cText') || {}).value || COMPOSE.text;
+    COMPOSE.mood = COMPOSE.mood === el.dataset.m ? '' : el.dataset.m;
+    renderCompose(); return;
+  }
+  if (act === 'photo') { $('#photoInput').click(); return; }
+  if (act === 'rmphoto') { COMPOSE.photos.splice(+el.dataset.idx, 1); renderCompose(); return; }
+  if (act === 'saveEntry') { saveEntry(); return; }
+  if (act === 'delEntry') {
+    if (confirm('删掉这一篇日记？')) {
+      DB.dead.entries[el.dataset.id] = NOW();
+      DB.entries = DB.entries.filter(e => e.id !== el.dataset.id); save(); render(); tip('删掉了');
+    }
+    return;
+  }
+  if (act === 'switchUser') {
+    const next = CUR === ME ? TA : ME;
+    if (confirm(`现在以「${DB.users[next].name}」的身份来点勾（本地测试用，日记不受影响）？`)) {
+      CUR = next; closeSheet(); render(); tip('现在是 ' + DB.users[CUR].name);
+    }
+    return;
+  }
+  if (act === 'rename') {
+    const n1 = prompt('你的名字', DB.users[ME].name); if (n1 === null) return;
+    const n2 = prompt('TA 的名字', DB.users[TA].name); if (n2 === null) return;
+    if (n1.trim()) DB.users[ME].name = n1.trim();
+    if (n2.trim()) DB.users[TA].name = n2.trim();
+    save(); render(); return;
+  }
+  if (act === 'editSince') {
+    const v = prompt('你们从哪天认识的？（YYYY-MM-DD）', DB.since);
+    if (v === null) return;
+    const t = v.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t) && !isNaN(parseDay(t))) {
+      DB.since = t; save(); render(); tip('改好了');
+    } else { tip('日期要写成 2024-09-01 这样'); }
+    return;
+  }
+  if (act === 'cloudSetup') { cloudSetupSheet(); return; }
+  if (act === 'cloudSave') { cloudSave(); return; }
+  if (act === 'cloudCreate') { cloudCreate(); return; }
+  if (act === 'cloudJoinAsk') { cloudJoinSheet(); return; }
+  if (act === 'cloudJoin') { cloudJoin(); return; }
+  if (act === 'cloudSyncNow') {
+    doSync(false).then(() => { render(); tip('同步好了'); });
+    return;
+  }
+  if (act === 'cloudCopy') {
+    const code = Cloud.space ? Cloud.space.code : '';
+    if (navigator.clipboard && code) {
+      navigator.clipboard.writeText(code).then(() => tip('邀请码复制好了')).catch(() => tip(code));
+    } else { tip(code); }
+    return;
+  }
+  if (act === 'cloudLeave') {
+    if (confirm('断开云端？本地的东西都还在。')) {
+      Cloud.space = null; Cloud.peer = null; Cloud.err = ''; Cloud.persist(); render();
+    }
+    return;
+  }
+  if (act === 'export') { exportData(); return; }
+  if (act === 'import') { $('#importInput').click(); return; }
+  if (act === 'reset') {
+    if (confirm('清空所有数据？清单、勾、日记都会没，且不能恢复。')) {
+      localStorage.removeItem(KEY); location.reload();
+    }
+    return;
+  }
+  if (act === 'newitem') { openNewItem(); return; }
+  if (act === 'delItem') {
+    if (confirm('从清单里删掉这一件？')) {
+      DB.dead.items[el.dataset.id] = NOW();
+      DB.items = DB.items.filter(i => i.id !== el.dataset.id);
+      delete DB.checks[el.dataset.id]; delete DB.notes[el.dataset.id];
+      save(); closeSheet(); render(); tip('删掉了');
+    }
+    return;
+  }
+  if (act === 'editItem') { openEditItem(el.dataset.id); return; }
+  if (act === 'saveItem') { saveItemEdit(el.dataset.id); return; }
+  if (act === 'pickface') {
+    const who = el.dataset.who === 'ta' ? 'ta' : 'me';
+    window.__draft[who] = el.dataset.e;
+    el.parentNode.querySelectorAll('.fp').forEach(b => b.classList.toggle('on', b === el));
+    return;
+  }
+  if (act === 'start') { finishOnboard(); return; }
+});
+
+document.addEventListener('input', ev => {
+  if (ev.target.id === 'q') {
+    if (ev.isComposing) return;
+    QUERY = ev.target.value;
+    clearTimeout(window.__qt);
+    window.__qt = setTimeout(() => {
+      render();
+      const q = $('#q');
+      if (q) { q.focus(); const n = q.value.length; try { q.setSelectionRange(n, n); } catch (e) {} }
+    }, 220);
+    return;
+  }
+  if (ev.target.id === 'cText') { COMPOSE.text = ev.target.value; return; }
+  if (ev.target.id === 'itemNote') {
+    const id = SHEET_ITEM; if (!id) return;
+    DB.notes[id] = DB.notes[id] || {};
+    DB.notes[id][OWNER] = { t: ev.target.value, upd: NOW() };
+    clearTimeout(window.__nt); window.__nt = setTimeout(save, 500);
+  }
+});
+
+document.addEventListener('change', ev => {
+  if (ev.target.id === 'cItem') { COMPOSE.itemId = ev.target.value; return; }
+  if (ev.target.id === 'photoInput') { handlePhotos([...ev.target.files]); }
+  if (ev.target.id === 'importInput') { importData(ev.target.files[0]); }
+});
+
+/* ---------- 具体动作 ---------- */
+function finishOnboard() {
+  const me = ($('#myName').value || '我').trim().slice(0, 12);
+  const ta = ($('#taName').value || 'TA').trim().slice(0, 12);
+  const d = fresh();
+  const sd = ($('#sinceDate') || {}).value;
+  if (sd && /^\d{4}-\d{2}-\d{2}$/.test(sd) && !isNaN(parseDay(sd))) d.since = sd;
+  d.users[ME].name = me; d.users[ME].emoji = window.__draft.me;
+  d.users[TA].name = ta; d.users[TA].emoji = window.__draft.ta;
+  DB = d; save(); rollPick(DB.items, true); render();
+  tip('开始啦，去抽一件吧');
+}
+
+function saveEntry() {
+  const c = COMPOSE;
+  c.text = ($('#cText') || {}).value || c.text;
+  if (!c.text.trim() && !c.photos.length) { tip('写一点什么再存吧'); return; }
+  DB.entries.push({
+    id: 'e' + Date.now(), authorId: OWNER, date: dstr(), at: NOW(), upd: NOW(),
+    text: c.text.trim(), mood: c.mood, photos: c.photos.slice(), itemId: c.itemId || '',
+  });
+  save(); closeSheet(); VIEW = 'diary'; render(); tip('记下来了');
+}
+
+function handlePhotos(files) {
+  files.slice(0, 3).forEach(f => {
+    if (!f.type.startsWith('image/')) return;
+    const img = new Image();
+    const url = URL.createObjectURL(f);
+    img.onload = () => {
+      const max = 820, s = Math.min(1, max / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      COMPOSE.photos.push(cv.toDataURL('image/jpeg', 0.72));
+      URL.revokeObjectURL(url); renderCompose();
+    };
+    img.src = url;
+  });
+}
+
+function openNewItem() {
+  openSheet(`
+    <div class="d-title" style="font-size:19px;margin:0 0 12px">加一件</div>
+    <input id="niTitle" placeholder="想一起做什么" maxlength="24"
+      style="width:100%;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:16px;outline:0">
+    <textarea id="niDesc" placeholder="补一句：怎么做、在哪里、要多久（可以不写）" maxlength="80"
+      style="width:100%;min-height:72px;margin-top:10px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px;outline:0;resize:none"></textarea>
+    <div class="field-lbl">大概要花多久</div>
+    <div class="moods">${['小时', '半天', '一天', '几天', '长期'].map(d =>
+      `<button class="chip ${d === '一天' ? 'on' : ''}" data-act="pickdur" data-d="${d}">${d}</button>`).join('')}</div>
+    <div class="cbar"><button class="btn ghost" data-act="closeSheet">取消</button>
+      <button class="btn" data-act="saveNew">加上</button></div>`);
+  window.__ndur = '一天';
+  window.__newId = 'c' + Date.now();
+}
+function saveItemEdit(id) {
+  const t = ($('#niTitle') || {}).value;
+  const d = ($('#niDesc') || {}).value;
+  if (!t || !t.trim()) { tip('先写个名字'); return; }
+  if (id) {
+    const it = DB.items.find(x => x.id === id); if (!it) return;
+    it.title = t.trim().slice(0, 24); it.desc = (d || '').trim().slice(0, 80);
+    it.dur = window.__ndur; it.upd = NOW();
+  } else {
+    const maxN = DB.items.reduce((m, i) => Math.max(m, i.n), 0);
+    DB.items.push({ id: window.__newId, n: maxN + 1, title: t.trim().slice(0, 24),
+      desc: (d || '').trim().slice(0, 80), sec: 8, dur: window.__ndur, cost: '0', upd: NOW() });
+  }
+  save(); closeSheet(); VIEW = 'list'; render(); tip('加上了');
+}
+function openEditItem(id) {
+  const i = DB.items.find(x => x.id === id); if (!i) return;
+  openSheet(`
+    <div class="d-title" style="font-size:19px;margin:0 0 12px">改这一件</div>
+    <input id="niTitle" value="${esc(i.title)}" maxlength="24"
+      style="width:100%;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:16px;outline:0">
+    <textarea id="niDesc" maxlength="80"
+      style="width:100%;min-height:72px;margin-top:10px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px;outline:0;resize:none">${esc(i.desc)}</textarea>
+    <div class="field-lbl">大概要花多久</div>
+    <div class="moods">${['小时', '半天', '一天', '几天', '长期'].map(d =>
+      `<button class="chip ${d === i.dur ? 'on' : ''}" data-act="pickdur" data-d="${d}">${d}</button>`).join('')}</div>
+    <div class="cbar"><button class="btn ghost" data-act="closeSheet">取消</button>
+      <button class="btn" data-act="saveItem" data-id="${i.id}">保存</button></div>`);
+  window.__ndur = i.dur;
+}
+
+document.addEventListener('click', ev => {
+  const el = ev.target.closest('[data-act]'); if (!el) return;
+  if (el.dataset.act === 'pickdur') {
+    window.__ndur = el.dataset.d;
+    el.parentNode.querySelectorAll('.chip').forEach(b => b.classList.toggle('on', b === el));
+  }
+  if (el.dataset.act === 'saveNew') saveItemEdit(null);
+});
+
+$('#mask').addEventListener('click', closeSheet);
+
+function exportData() {
+  const blob = new Blob([JSON.stringify(DB, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '两个人-备份-' + dstr() + '.json';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  tip('导出好了');
+}
+function importData(file) {
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const d = JSON.parse(r.result);
+      if (!d.items || !d.users) throw 0;
+      if (!d.sections) d.sections = fresh().sections;
+      DB = d; save(); rollPick(DB.items.filter(i => !isDone(i.id)), true); render(); tip('导入成功');
+    } catch (e) { tip('这个文件好像不对'); }
+  };
+  r.readAsText(file);
+}
+
+/* 隐藏的输入控件 */
+document.body.insertAdjacentHTML('beforeend', `
+  <input type="file" id="photoInput" accept="image/*" multiple class="hide">
+  <input type="file" id="importInput" accept=".json,application/json" class="hide">`);
+
+/* ---------- 云端 ---------- */
+let SYNC_T = null, SYNCING = false;
+function saveQuiet() {
+  try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { /* 忽略 */ }
+}
+function scheduleSync() {
+  if (!window.Cloud || !Cloud.online()) return;
+  clearTimeout(SYNC_T);
+  SYNC_T = setTimeout(() => doSync(true), 1500);
+}
+async function doSync(silent) {
+  if (!window.Cloud || !Cloud.online() || SYNCING) return null;
+  SYNCING = true;
+  const r = await Cloud.sync(DB);
+  SYNCING = false;
+  if (r.ok) {
+    saveQuiet();
+    if (!$('#sheet .sheet.on')) render();
+  } else if (!silent) {
+    tip('同步没成功：' + r.error);
+  } else if (r.error) {
+    render();
+  }
+  return r;
+}
+
+function cloudCard() {
+  const C = window.Cloud;
+  if (!C) return '';
+  if (!C.configured()) {
+    return `<div class="cloud">
+      <div class="cloud-h">☁️ 两台手机同步</div>
+      <div class="cloud-p">现在只存在这台设备上。连上云端以后，对方那边也能看到同一份清单、同一批勾。</div>
+      <button class="btn sm" data-act="cloudSetup">连接云端</button>
+    </div>`;
+  }
+  if (!C.space) {
+    return `<div class="cloud">
+      <div class="cloud-h">☁️ 已连上 Supabase</div>
+      <div class="cloud-p">还差一个「小屋」：一个人建房拿邀请码，另一个人输码进来。</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn sm" data-act="cloudCreate">我来建房</button>
+        <button class="btn sm ghost" data-act="cloudJoinAsk">输入邀请码</button>
+      </div>
+    </div>`;
+  }
+  const bad = !!C.err;
+  const when = C.last ? timeLabel(new Date(C.last).toISOString()) : '还没同步';
+  return `<div class="cloud">
+    <div class="cloud-h">☁️ ${C.peer ? '已经连上 ' + esc(C.peer.name || '对方') : '等对方进来'}</div>
+    <div class="cloud-code"><b>${esc(C.space.code)}</b><span data-act="cloudCopy">复制邀请码</span></div>
+    <div class="cloud-row"><i class="dot ${bad ? 'err' : ''}"></i>${bad ? '出错：' + esc(C.err) : when}</div>
+    ${C.peer ? '' : '<div class="cloud-p" style="margin:10px 0 0">把这个邀请码发给对方，让 TA 在「连接云端」里输进去。</div>'}
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn sm" data-act="cloudSyncNow">现在同步</button>
+      <button class="btn sm ghost" data-act="cloudLeave">断开</button>
+    </div>
+  </div>`;
+}
+
+function cloudSetupSheet() {
+  const C = window.Cloud;
+  const url = C && C.cfg ? C.cfg.url : '';
+  const key = C && C.cfg ? C.cfg.key : '';
+  openSheet(`
+    <div class="d-title" style="font-size:20px;margin:0 0 4px">连接云端</div>
+    <p class="cloud-p">在 Supabase 里：<b>Project Settings → API</b>，复制这两个值。只填一次。</p>
+    <div class="field-lbl">Project URL</div>
+    <input class="inp" id="cUrl" value="${esc(url)}" placeholder="https://xxxx.supabase.co"
+      autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="field-lbl">anon / publishable key</div>
+    <input class="inp" id="cKey" value="${esc(key)}" placeholder="sb_publishable_…"
+      autocapitalize="off" autocorrect="off" spellcheck="false">
+    <p style="font-size:11px;color:#AEB3C4;line-height:1.7;margin-top:12px">
+      这是公开钥匙，放在前端是安全的；<b>service_role</b> 那串绝对不要在 App 里用。</p>
+    <div class="cbar"><button class="btn ghost" data-act="closeSheet">取消</button>
+      <button class="btn" data-act="cloudSave">保存并测试</button></div>`);
+}
+
+function cloudJoinSheet() {
+  openSheet(`
+    <div class="d-title" style="font-size:20px;margin:0 0 4px">输入邀请码</div>
+    <p class="cloud-p">问对方要 6 位邀请码，输进来就能进同一个屋子。</p>
+    <input class="inp" id="cCode" placeholder="比如 3F9A2C" maxlength="8"
+      autocapitalize="characters" autocorrect="off" spellcheck="false"
+      style="letter-spacing:4px;text-transform:uppercase;font-weight:800;font-size:20px;text-align:center">
+    <div class="cbar"><button class="btn ghost" data-act="closeSheet">取消</button>
+      <button class="btn" data-act="cloudJoin">进去</button></div>`);
+}
+
+function cloudErrMsg(e) {
+  const m = (e && e.message) || '';
+  const c = (e && e.code) || '';
+  if (/anonymous/i.test(m)) return '要先去 Supabase 打开「允许匿名登录」';
+  if (/code not found/i.test(m)) return '邀请码不对，再看看';
+  if (/Could not find the (table|function)|PGRST205|does not exist/i.test(m) || c === 'PGRST205')
+    return '数据库还没建：去 Supabase 的 SQL Editor 跑一次 schema.sql';
+  if (/not signed in/i.test(m)) return '登录过期了，退回重进一次';
+  return m || '出错了';
+}
+
+async function cloudSave() {
+  const url = (($('#cUrl') || {}).value || '').trim().replace(/\/+$/, '');
+  const key = (($('#cKey') || {}).value || '').trim();
+  if (!/^https?:\/\//.test(url) || !key) { tip('两个都要填'); return; }
+  Cloud.cfg = { url, key };
+  Cloud.session = null; Cloud.space = null; Cloud.peer = null; Cloud.err = '';
+  Cloud.persist();
+  tip('正在登录…');
+  try {
+    await Cloud.signIn();
+    Cloud.persist(); closeSheet(); render(); tip('连上了');
+  } catch (e) { tip(cloudErrMsg(e)); }
+}
+
+async function cloudCreate() {
+  try {
+    tip('正在建房…');
+    await Cloud.signIn();
+    await Cloud.createSpace(DB.users[ME].name, DB.users[ME].emoji, DB.since);
+    closeSheet(); render();
+    await doSync(true);
+    render(); tip('小屋建好了，邀请码可以发出去');
+  } catch (e) { tip('建房失败：' + cloudErrMsg(e)); }
+}
+
+async function cloudJoin() {
+  const code = (($('#cCode') || {}).value || '').trim();
+  if (!code) { tip('先输邀请码'); return; }
+  try {
+    tip('正在进去…');
+    await Cloud.signIn();
+    await Cloud.joinSpace(code, DB.users[ME].name, DB.users[ME].emoji);
+    closeSheet(); render();
+    await doSync(true);
+    render(); tip('进来了');
+  } catch (e) { tip('没进去：' + cloudErrMsg(e)); }
+}
+
+/* ---------- 启动 ---------- */
+DB = load();
+if (DB) rollPick(DB.items.filter(i => !isDone(i.id)), true);
+render();
+
+// 联网后自动同步
+if (window.Cloud && Cloud.online()) setTimeout(() => doSync(true), 600);
+setInterval(() => {
+  if (document.visibilityState === 'visible' && window.Cloud && Cloud.online()) doSync(true);
+}, 25000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && window.Cloud && Cloud.online()) doSync(true);
+});
+window.addEventListener('online', () => { if (window.Cloud && Cloud.online()) doSync(true); });
+
+// 离线缓存（只在 http/https 下注册）
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+}
+</script>
+</body>
+</html>
