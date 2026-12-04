@@ -1,5 +1,5 @@
 /* 离线缓存：海邊没信号也能打开 */
-const CACHE = 'pair100-v1';
+const CACHE = 'pair100-v2';
 const ASSETS = [
   './', './index.html', './app.css', './data.js', './cloud.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',

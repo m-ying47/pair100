@@ -188,7 +188,7 @@
       const checks = [];
       Object.keys(db.checks || {}).forEach(itemId => {
         Object.keys(db.checks[itemId]).forEach(uid => {
-          if (!map[uid]) return;
+          if (uid !== 'u1' || !map[uid]) return;
           const c = db.checks[itemId][uid];
           checks.push({ space_id: sid, item_id: itemId, user_id: map[uid],
             at: c.at || null, upd: c.upd || c.at || nowIso, del: false });
@@ -196,7 +196,7 @@
       });
       Object.keys(db.dead.checks || {}).forEach(k => {
         const [itemId, uid] = k.split(':');
-        if (!map[uid]) return;
+        if (uid !== 'u1' || !map[uid]) return;
         checks.push({ space_id: sid, item_id: itemId, user_id: map[uid], at: null,
           upd: db.dead.checks[k], del: true });
       });

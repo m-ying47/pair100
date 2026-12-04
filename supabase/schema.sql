@@ -4,19 +4,7 @@
 --  可以重复执行（都用了 if not exists / or replace）
 -- ============================================================
 
--- ---------- 0. 小工具：判断"我是不是这个空间的人" ----------
-create or replace function public.is_member(s uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.members m
-    where m.space_id = s and m.user_id = auth.uid()
-  );
-$$;
+begin;
 
 -- ---------- 1. 空间（两个人的小屋） ----------
 create table if not exists public.spaces (
@@ -36,6 +24,20 @@ create table if not exists public.members (
   joined_at timestamptz not null default now(),
   primary key (space_id, user_id)
 );
+
+-- ---------- 0. 小工具：判断"我是不是这个空间的人" ----------
+create or replace function public.is_member(s uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.members m
+    where m.space_id = s and m.user_id = auth.uid()
+  );
+$$;
 
 -- ---------- 3. 清单条目 ----------
 create table if not exists public.items (
@@ -101,13 +103,13 @@ alter table public.entries enable row level security;
 drop policy if exists spaces_read  on public.spaces;
 drop policy if exists spaces_write on public.spaces;
 create policy spaces_read  on public.spaces for select using (public.is_member(id));
-create policy spaces_write on public.spaces for insert with check (auth.role() = 'authenticated');
+
 
 -- members：能看到同屋的人；只能写自己那行
 drop policy if exists members_read on public.members;
 drop policy if exists members_self on public.members;
 create policy members_read on public.members for select using (public.is_member(space_id));
-create policy members_self on public.members for all
+create policy members_self on public.members for update to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- items / checks：同屋的人都能读写（清单是共有的）
@@ -115,8 +117,11 @@ drop policy if exists items_rw   on public.items;
 drop policy if exists checks_rw  on public.checks;
 create policy items_rw  on public.items  for all
   using (public.is_member(space_id)) with check (public.is_member(space_id));
-create policy checks_rw on public.checks for all
-  using (public.is_member(space_id)) with check (public.is_member(space_id));
+drop policy if exists checks_read on public.checks;
+create policy checks_read on public.checks for select to authenticated using (public.is_member(space_id));
+create policy checks_rw on public.checks for all to authenticated
+  using (user_id = auth.uid() and public.is_member(space_id))
+  with check (user_id = auth.uid() and public.is_member(space_id));
 
 -- notes / entries：只有自己那几行（数据库层面就拦住，不是前端藏起来）
 drop policy if exists notes_self   on public.notes;
@@ -171,13 +176,18 @@ begin
   if auth.uid() is null then raise exception 'not signed in'; end if;
 
   select s.id, s.code into sid, cd
-  from public.spaces s where upper(s.code) = upper(trim(p_code));
+  from public.spaces s where upper(s.code) = upper(trim(p_code)) for update;
 
   if sid is null then raise exception 'code not found'; end if;
 
+  if not exists (select 1 from public.members m where m.space_id = sid and m.user_id = auth.uid())
+     and (select count(*) from public.members m where m.space_id = sid) >= 2 then
+    raise exception 'room is full';
+  end if;
+
   insert into public.members (space_id, user_id, slot, name, emoji)
   values (sid, auth.uid(), 2, coalesce(p_name, ''), coalesce(p_emoji, '🐰'))
-  on conflict (space_id, user_id) do update
+  on conflict on constraint members_pkey do update
     set name = excluded.name, emoji = excluded.emoji;
 
   return query select sid, cd;
@@ -186,6 +196,13 @@ $$;
 
 grant execute on function public.create_space(text, text, date) to authenticated;
 grant execute on function public.join_space(text, text, text)  to authenticated;
+
+revoke all on public.spaces, public.members from public, anon, authenticated;
+grant select on public.spaces, public.members to authenticated;
+grant update (name, emoji, since) on public.members to authenticated;
+grant select, insert, update on public.items, public.checks, public.notes, public.entries to authenticated;
+revoke execute on function public.create_space(text,text,date), public.join_space(text,text,text), public.is_member(uuid) from public, anon;
+grant execute on function public.is_member(uuid) to authenticated;
 
 -- ---------- 9. 实时同步（可选，但建议开着） ----------
 -- 两张表变了，另一台手机能马上收到
@@ -200,3 +217,5 @@ begin
   exception when duplicate_object then null;
   end;
 end $$;
+
+commit;
